@@ -1,0 +1,564 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AtomDB 虚拟文件系统</title>
+<style>
+  :root {
+    --bg: #0d1117; --card: #161b22; --border: #30363d;
+    --text: #e6edf3; --muted: #8b949e; --accent: #58a6ff;
+    --green: #3fb950; --red: #f85149; --yellow: #d29922;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: var(--bg); color: var(--text); }
+  .container { max-width: 1400px; margin: 0 auto; padding: 20px; }
+
+  header {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 16px 0; border-bottom: 1px solid var(--border); margin-bottom: 20px;
+    flex-wrap: wrap; gap: 8px;
+  }
+  header h1 { font-size: 20px; }
+  header h1 span { color: var(--accent); }
+  .api-info { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 12px; }
+
+  .main-layout { display: flex; gap: 16px; min-height: 70vh; }
+  .sidebar {
+    width: 280px; min-width: 200px; background: var(--card);
+    border: 1px solid var(--border); border-radius: 8px; padding: 12px;
+    max-height: 80vh; overflow-y: auto;
+  }
+  .sidebar .title { font-size: 12px; color: var(--muted); text-transform: uppercase; margin-bottom: 8px; }
+  .tree-item {
+    padding: 6px 8px; border-radius: 4px; cursor: pointer; font-size: 13px;
+    display: flex; align-items: center; gap: 6px; transition: background 0.15s;
+  }
+  .tree-item:hover { background: rgba(88,166,255,0.08); }
+  .tree-item.active { background: rgba(88,166,255,0.15); color: var(--accent); }
+  .tree-item .icon { width: 18px; text-align: center; flex-shrink: 0; }
+  .tree-children { margin-left: 20px; }
+  .content {
+    flex: 1; background: var(--card); border: 1px solid var(--border);
+    border-radius: 8px; padding: 16px; min-width: 0;
+  }
+  .content .empty-state { text-align: center; padding: 60px 20px; color: var(--muted); }
+  .content .empty-state .big-icon { font-size: 48px; margin-bottom: 12px; }
+
+  .file-row {
+    display: flex; align-items: center; padding: 10px 12px;
+    border-bottom: 1px solid var(--border); transition: background 0.15s; gap: 12px;
+  }
+  .file-row:hover { background: rgba(88,166,255,0.04); }
+  .file-row .name { flex: 1; font-size: 14px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .file-row .name:hover { color: var(--accent); }
+  .file-row .meta { font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .file-row .actions { display: flex; gap: 4px; }
+  .file-row .actions button {
+    padding: 4px 8px; border: none; border-radius: 4px;
+    background: transparent; color: var(--muted); cursor: pointer; font-size: 13px;
+  }
+  .file-row .actions button:hover { color: var(--accent); background: rgba(88,166,255,0.08); }
+  .file-row .actions button.danger:hover { color: var(--red); background: rgba(248,81,73,0.1); }
+
+  .toolbar { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; align-items: center; }
+  .toolbar button, .toolbar .file-btn {
+    padding: 6px 14px; border: 1px solid var(--border); border-radius: 6px;
+    background: var(--card); color: var(--text); cursor: pointer; font-size: 13px;
+  }
+  .toolbar button:hover { border-color: var(--accent); }
+  .toolbar button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .toolbar .apikey-input {
+    flex: 1; min-width: 200px; padding: 6px 12px; border: 1px solid var(--border);
+    border-radius: 6px; background: var(--bg); color: var(--text); font-size: 12px; font-family: monospace;
+  }
+  .toolbar .apikey-input:focus { outline: none; border-color: var(--accent); }
+  input[type="file"] { display: none; }
+
+  .upload-zone {
+    border: 2px dashed var(--border); border-radius: 8px;
+    padding: 20px; text-align: center; margin-bottom: 12px; cursor: pointer;
+    display: none; transition: all 0.2s; font-size: 13px; color: var(--muted);
+  }
+  .upload-zone.dragover { border-color: var(--accent); background: rgba(88,166,255,0.04); }
+  .progress-bar { height: 3px; background: var(--border); border-radius: 2px; margin-top: 6px; overflow: hidden; display: none; }
+  .progress-bar .fill { height: 100%; background: var(--accent); width: 0%; transition: width 0.3s; }
+
+  .modal-overlay {
+    display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.6);
+    z-index: 1000; justify-content: center; align-items: center;
+  }
+  .modal-overlay.active { display: flex; }
+  .modal {
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 12px; padding: 24px; max-width: 480px; width: 90%;
+  }
+  .modal h2 { margin-bottom: 16px; font-size: 18px; }
+  .modal input { width: 100%; padding: 10px 12px; margin-bottom: 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); }
+  .modal .btn-row { display: flex; gap: 8px; justify-content: flex-end; }
+  .modal .btn-row button { padding: 8px 16px; border-radius: 6px; border: 1px solid var(--border); background: var(--card); color: var(--text); cursor: pointer; }
+  .modal .btn-row button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .modal .btn-row button.danger { background: var(--red); color: #fff; border-color: var(--red); }
+
+  .toast {
+    position: fixed; bottom: 24px; right: 24px; z-index: 2000;
+    padding: 12px 20px; border-radius: 8px; background: var(--card);
+    border: 1px solid var(--border); font-size: 14px; display: none; animation: fadeIn 0.3s;
+  }
+  @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; } }
+  .spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.8s linear infinite; vertical-align: middle; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (max-width: 768px) { .main-layout { flex-direction: column; } .sidebar { width: 100%; max-height: 200px; } }
+</style>
+</head>
+<body>
+<div class="container">
+  <header>
+    <h1><span>Atom</span>DB 文件系统</h1>
+    <div class="api-info">
+      <span>🔓 本地管理面板</span>
+      <span id="permBadge" style="color:var(--green)">✏️ 读写</span>
+    </div>
+  </header>
+
+  <div class="toolbar" style="margin-bottom:4px">
+    <span style="font-size:12px;color:var(--muted)">🔑 API 密钥:</span>
+    <input class="apikey-input" id="apiKeyInput" placeholder="加载中…" readonly>
+    <button style="font-size:11px;padding:4px 10px" onclick="copyApiKey()">复制</button>
+  </div>
+
+  <div class="main-layout">
+    <div class="sidebar" id="sidebar">
+      <div class="title">📁 目录树</div>
+      <div id="treeRoot"><span class="spinner"></span></div>
+    </div>
+
+    <div class="content">
+      <div class="toolbar">
+        <button onclick="refreshCurrent()">⟳ 刷新</button>
+        <button class="primary file-btn" id="uploadBtn" onclick="document.getElementById('fileInput').click()">＋ 上传文件</button>
+        <button onclick="document.getElementById('dirInput').click()">📁 上传目录</button>
+        <button onclick="showNewDirModal()">📁 新建目录</button>
+        <button onclick="showMoveCopyModal('move')" id="moveBtn" style="display:none">↗ 移动</button>
+        <button onclick="showMoveCopyModal('copy')" id="copyBtn" style="display:none">📋 复制</button>
+        <button onclick="batchDelete()" id="delBatchBtn" style="display:none">🗑 删除</button>
+        <span id="selInfo" style="font-size:12px;color:var(--muted);display:none"></span>
+        <input type="file" id="fileInput" multiple onchange="uploadFiles(this.files)">
+        <input type="file" id="dirInput" webkitdirectory multiple onchange="uploadDirPicked(this.files)">
+      </div>
+      <div class="upload-zone" id="uploadZone">📁 拖拽文件/文件夹到此处上传</div>
+      <div class="progress-bar" id="progressBar"><div class="fill" id="progressFill"></div></div>
+      <div id="fileList"><div class="empty-state"><div class="big-icon">📂</div><p>加载中…</p></div></div>
+    </div>
+  </div>
+</div>
+
+<!-- New Dir Modal -->
+<div class="modal-overlay" id="newDirModal">
+  <div class="modal">
+    <h2>新建目录</h2>
+    <input type="text" id="newDirName" placeholder="目录名称" onkeydown="if(event.key==='Enter')submitNewDir()">
+    <div class="btn-row"><button onclick="closeModal('newDirModal')">取消</button><button class="primary" onclick="submitNewDir()">创建</button></div>
+  </div>
+</div>
+
+<!-- Rename Modal -->
+<div class="modal-overlay" id="renameModal">
+  <div class="modal">
+    <h2>重命名</h2>
+    <input type="text" id="renameInput" placeholder="新名称" onkeydown="if(event.key==='Enter')submitRename()">
+    <div class="btn-row"><button onclick="closeModal('renameModal')">取消</button><button class="primary" onclick="submitRename()">确定</button></div>
+  </div>
+</div>
+
+<!-- Confirm Modal -->
+<div class="modal-overlay" id="confirmModal">
+  <div class="modal">
+    <h2>确认操作</h2>
+    <p id="confirmMsg" style="color:var(--muted);margin-bottom:16px"></p>
+    <div class="btn-row"><button onclick="closeModal('confirmModal')">取消</button><button class="danger" id="confirmBtn">确认</button></div>
+  </div>
+</div>
+
+<!-- Directory Picker Modal -->
+<div class="modal-overlay" id="dirPickerModal">
+  <div class="modal">
+    <h2 id="dirPickerTitle">选择目标目录</h2>
+    <p style="color:var(--muted);font-size:13px;margin-bottom:12px">点击选择一个目录作为目标位置：</p>
+    <div id="dirTreeList" style="max-height:300px;overflow-y:auto;margin-bottom:12px;background:var(--bg);border-radius:6px;padding:8px"></div>
+    <div class="btn-row"><button onclick="closeModal('dirPickerModal')">取消</button></div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+let API_KEY = '';
+let currentUuid = null;
+let treeData = {};
+let currentItems = []; // 当前目录的文件列表
+let selectedUuids = new Set();
+
+// 启动时自动获取 API 密钥（从服务器 internal 端点）
+async function init() {
+  try {
+    const r = await fetch('/api/v2/auth/token');
+    const j = await r.json();
+    if (j?.success && j.data && j.data.token_write) {
+      API_KEY = j.data.token_write;
+      document.getElementById('apiKeyInput').value = API_KEY;
+      document.getElementById('apiKeyInput').title = 'X-API-Key: ' + API_KEY;
+      const perm = j.data.current_permission || 'read';
+      document.getElementById('permBadge').textContent = perm === 'write' ? '✏️ 读写 (有权限)' : '🔍 仅读';
+      if (perm !== 'write') document.getElementById('uploadBtn').style.display = 'none';
+    } else {
+      // 降级: 尝试用空密码（开发模式）
+      API_KEY = 'admin:write';
+      document.getElementById('apiKeyInput').value = API_KEY;
+    }
+  } catch(e) {
+    API_KEY = 'admin:write';
+    document.getElementById('apiKeyInput').value = API_KEY;
+  }
+  refreshTree();
+  navigateTo(null);
+}
+init();
+
+function copyApiKey() {
+  navigator.clipboard.writeText(API_KEY).then(() => showToast('✅ API 密钥已复制')).catch(() => {});
+}
+
+async function apiFetch(method, path, body) {
+  const headers = {'X-API-Key': API_KEY};
+  if (body && !(body instanceof FormData)) headers['Content-Type'] = 'application/json';
+  const r = await fetch(path, { method, headers, body });
+  const text = await r.text();
+  try { return JSON.parse(text); } catch(e) { console.error('API响应非JSON:', text); return null; }
+}
+function apiSuccess(j) { return j && j?.success; }
+
+async function refreshTree() {
+  async function fetchChildren(parentUuid) {
+    const r = await apiFetch('GET', '/api/v2/files' + (parentUuid ? '/' + parentUuid : ''));
+    if (!apiSuccess(r)) return;
+    const data = r.data;
+    const items = data.children || data;
+    if (!Array.isArray(items)) return;
+    for (const item of items) {
+      treeData[item.uuid] = item;
+      if (item.is_dir) await fetchChildren(item.uuid);
+    }
+  }
+  const r = await apiFetch('GET', '/api/v2/files');
+  if (!apiSuccess(r)) { document.getElementById('treeRoot').innerHTML = '<div class="tree-item" style="color:var(--red)">⚠️ 加载失败</div>'; return; }
+  treeData = {};
+  for (const item of r.data || []) {
+    treeData[item.uuid] = item;
+    if (item.is_dir) await fetchChildren(item.uuid);
+  }
+  renderTree();
+}
+
+function renderTree() {
+  const root = document.getElementById('treeRoot');
+  const items = Object.values(treeData).filter(i => !i.parent_uuid);
+  if (!items.length) { root.innerHTML = '<div class="tree-item" style="color:var(--muted);cursor:default">(空)</div>'; return; }
+  root.innerHTML = '<div class="tree-item" onclick="navigateTo(null)" style="font-weight:600">📂 / (根目录)</div>';
+  items.forEach(i => root.innerHTML += renderTreeItem(i, 0));
+}
+
+function renderTreeItem(item, depth) {
+  const active = currentUuid === item.uuid ? ' active' : '';
+  const icon = item.is_dir ? '📁' : '📄';
+  const children = Object.values(treeData).filter(i => i.parent_uuid === item.uuid && i.is_dir);
+  let childHtml = children.map(c => renderTreeItem(c, depth + 1)).join('');
+  return `<div class="tree-item${active}" onclick="navigateTo('${item.uuid}')" style="padding-left:${8 + depth*16}px"><span class="icon">${icon}</span>${esc(item.name)}</div>${childHtml}`;
+}
+
+async function navigateTo(uuid) {
+  currentUuid = uuid;
+  const r = await apiFetch('GET', '/api/v2/files' + (uuid ? '/' + uuid : ''));
+  renderFileList(r);
+  renderTree();
+}
+
+function renderFileList(resp) {
+  const el = document.getElementById('fileList');
+  if (!resp || !resp.success) {
+    el.innerHTML = '<div class="empty-state"><div class="big-icon">⚠️</div><p>加载失败</p></div>';
+    return;
+  }
+  const data = resp.data;
+  let items = data.children || data;
+  if (!Array.isArray(items)) items = [data];
+  currentItems = items || [];
+  if (!currentItems.length) {
+    el.innerHTML = '<div class="empty-state"><div class="big-icon">📂</div><p>此目录为空</p></div>';
+    return;
+  }
+  el.innerHTML = '<div class="file-list">';
+  // 全选行
+  const allSelected = currentItems.every(i => selectedUuids.has(i.uuid));
+  el.innerHTML += `<div class="file-row" style="border-bottom:2px solid var(--border)">
+    <input type="checkbox" onchange="toggleAll(this.checked)" ${allSelected && currentItems.length > 0 ? 'checked' : ''}>
+    <span style="flex:1;font-size:12px;color:var(--muted)">全选 / 反选</span>
+    <span style="font-size:12px;color:var(--muted)">${selectedUuids.size} 项已选</span>
+  </div>`;
+  items.sort((a,b) => (b.is_dir ? 1 : 0) - (a.is_dir ? 1 : 0));
+  items.forEach(item => {
+    const icon = item.is_dir ? '📁' : (item.symlink ? '🔗' : '📄');
+    const size = item.file_size ? ((item.file_size / 1024).toFixed(1) + ' KB') : '';
+    const isSelected = selectedUuids.has(item.uuid);
+  el.innerHTML += `<div class="file-row">
+      <input type="checkbox" ${isSelected ? 'checked' : ''} onchange="toggleSel('${item.uuid}')" style="cursor:pointer">
+      <span>${icon}</span>
+      <span class="name" onclick="${item.is_dir ? `navigateTo('${item.uuid}')` : `downloadFile('${item.uuid}')`}">${esc(item.name)}</span>
+      <span class="meta">${size}</span>
+      <span class="actions">
+        ${!item.is_dir ? `<button onclick="downloadFile('${item.uuid}')" title="下载">⬇</button>` : ''}
+        <button onclick="showRenameModal('${item.uuid}', '${esc(item.name)}')" title="重命名">✏️</button>
+        <button class="danger" onclick="confirmDelete('${item.uuid}', '${esc(item.name)}')" title="删除">🗑</button>
+      </span>
+    </div>`;
+  });
+  el.innerHTML += '</div>';
+}
+
+async function downloadFile(uuid) {
+  try {
+    const r = await fetch(`/api/v2/files/${uuid}/download`, { headers: {'X-API-Key': API_KEY} });
+    if (!r.ok) { showToast('下载失败: ' + r.status, true); return; }
+    const disp = r.headers.get('Content-Disposition') || '';
+    // 优先匹配 filename*=UTF-8''，降级到 filename=
+    const match = disp.match(/filename\*=(?:UTF-8'')?([^;]+)/) || disp.match(/filename=(?:UTF-8'')?["']?([^"';]+)["']?/);
+    const filename = match ? decodeURIComponent(match[1].trim()) : 'download';
+    const blob = await r.blob();
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+    a.download = filename; a.click(); URL.revokeObjectURL(a.href);
+  } catch(e) { showToast('下载失败: ' + e.message, true); }
+}
+
+// Upload
+document.getElementById('uploadZone').addEventListener('dragover', e => { e.preventDefault(); e.currentTarget.classList.add('dragover'); });
+document.getElementById('uploadZone').addEventListener('dragleave', e => { e.currentTarget.classList.remove('dragover'); });
+document.getElementById('uploadZone').addEventListener('drop', e => {
+  e.preventDefault(); e.currentTarget.classList.remove('dragover');
+  // 同步提取所有条目（webkitGetAsEntry 仅在事件循环内有效）
+  const syncEntries = [];
+  const items = e.dataTransfer.items;
+  if (items && items.length) {
+    for (let i = 0; i < items.length; i++) {
+      const entry = items[i].webkitGetAsEntry ? items[i].webkitGetAsEntry() : null;
+      if (entry) syncEntries.push(entry);
+      else if (items[i].kind === 'file') uploadFileItem(items[i].getAsFile(), currentUuid);
+    }
+  } else {
+    for (const f of e.dataTransfer.files) uploadFileItem(f, currentUuid);
+  }
+  // 异步处理（此时 entry 已同步提取到 syncEntries，安全）
+  for (const entry of syncEntries) scanEntry(entry, currentUuid);
+});
+
+// 递归扫描目录（同步读取所有条目后再 await，避免 GC 导致 entry 失效）
+async function scanEntry(entry, parentUuid) {
+  if (entry.isFile) {
+    entry.file(f => uploadFileItem(f, parentUuid));
+  } else if (entry.isDirectory) {
+    // 先同步提取名称+读取所有子条目
+    const dirName = entry.name;
+    const reader = entry.createReader();
+    const allEntries = await new Promise(resolve => {
+      const batch = [];
+      function readBatch() { reader.readEntries(rs => { if (rs.length) { batch.push(...rs); readBatch(); } else resolve(batch); }); }
+      readBatch();
+    });
+    // 创建远程目录（此时可安全 await，数据已同步）
+    let url = `/api/v2/files/upload?name=${encodeURIComponent(dirName + '/')}`;
+    if (parentUuid) url += `&parent=${encodeURIComponent(parentUuid)}`;
+    const j = await apiFetch('POST', url, '');
+    const dirUuid = (j?.success && j?.data?.uuid) ? j.data.uuid : parentUuid;
+    // 递归处理子条目
+    for (const child of allEntries) scanEntry(child, dirUuid);
+  }
+}
+
+async function uploadFileItem(file, parentUuid) {
+  if (!file) return;
+  showToast(`上传: ${file.name}`);
+  try {
+    let url = `/api/v2/files/upload?name=${encodeURIComponent(file.name)}`;
+    if (parentUuid) url += `&parent=${encodeURIComponent(parentUuid)}`;
+    const j = await apiFetch('POST', url, file);
+    if (j?.success) showToast(`✅ ${file.name}`);
+    else showToast(`❌ ${file.name}: ${j.error}`, true);
+  } catch(e) { showToast(`❌ ${file.name}: ${e.message}`, true); }
+}
+
+// 目录选择器上传（webkitRelativePath 保留目录结构）
+async function uploadDirPicked(files) {
+  if (!files || !files.length) return;
+  const pathMap = {}; // cache: dirPath → serverUuid
+  for (const f of files) {
+    const parts = (f.webkitRelativePath || f.name).split('/');
+    const fileName = parts.pop();
+    let parentUuid = currentUuid;
+    // 逐层创建目录
+    let dirPath = '';
+    for (const dirName of parts) {
+      dirPath += '/' + dirName;
+      if (!pathMap[dirPath]) {
+        let url = `/api/v2/files/upload?name=${encodeURIComponent(dirName + '/')}`;
+        if (parentUuid) url += `&parent=${encodeURIComponent(parentUuid)}`;
+        const j = await apiFetch('POST', url, '');
+        pathMap[dirPath] = (j?.success && j?.data?.uuid) ? j.data.uuid : parentUuid;
+      }
+      parentUuid = pathMap[dirPath];
+    }
+    // 上传文件到最终目录
+    await uploadFileItem(f, parentUuid);
+  }
+  refreshCurrent(); refreshTree();
+}
+
+async function uploadFiles(files) {
+  for (let i = 0; i < files.length; i++) await uploadFileItem(files[i], currentUuid);
+  refreshCurrent(); refreshTree();
+}
+
+// New directory
+function showNewDirModal() { document.getElementById('newDirName').value = ''; document.getElementById('newDirModal').classList.add('active'); }
+async function submitNewDir() {
+  const name = (document.getElementById('newDirName').value || '').trim();
+  if (!name) return;
+  closeModal('newDirModal');
+  let url = `/api/v2/files/upload?name=${encodeURIComponent(name + '/')}`;
+  if (currentUuid) url += `&parent=${encodeURIComponent(currentUuid)}`;
+  const j = await apiFetch('POST', url, '');
+  if (j?.success) { showToast(`📁 已创建`); refreshCurrent(); refreshTree(); }
+  else showToast(`❌ ${j.error}`, true);
+}
+
+// Rename
+let renameTarget = null;
+function showRenameModal(uuid, name) { renameTarget = uuid; document.getElementById('renameInput').value = name; document.getElementById('renameModal').classList.add('active'); }
+async function submitRename() {
+  const newName = (document.getElementById('renameInput').value || '').trim();
+  if (!newName || !renameTarget) return;
+  closeModal('renameModal');
+  const j = await apiFetch('PUT', `/api/v2/files/${renameTarget}`, JSON.stringify({name: newName}));
+  if (j?.success) { showToast('✅ 已重命名'); refreshCurrent(); refreshTree(); }
+  else showToast(`❌ ${j.error}`, true);
+  renameTarget = null;
+}
+
+// Delete
+function confirmDelete(uuid, name) {
+  document.getElementById('confirmMsg').textContent = `删除 "${name}"？不可恢复。`;
+  document.getElementById('confirmBtn').onclick = async () => {
+    closeModal('confirmModal');
+    const j = await apiFetch('DELETE', `/api/v2/files/${uuid}`);
+    if (j?.success) { showToast(`🗑 已删除`); refreshCurrent(); refreshTree(); }
+    else showToast(`❌ ${j.error}`, true);
+  };
+  document.getElementById('confirmModal').classList.add('active');
+}
+
+// Utils
+function refreshCurrent() { navigateTo(currentUuid); }
+function closeModal(id) { document.getElementById(id).classList.remove('active'); }
+function esc(s) { const d = document.createElement('div'); d.textContent = s || ''; return d.innerHTML; }
+
+// ---- 多选 / 批量操作 ----
+function toggleSel(uuid) {
+  if (selectedUuids.has(uuid)) selectedUuids.delete(uuid); else selectedUuids.add(uuid);
+  updateSelUI();
+}
+function updateSelUI() {
+  const n = selectedUuids.size;
+  document.getElementById('selInfo').style.display = n ? '' : 'none';
+  document.getElementById('selInfo').textContent = `已选 ${n} 项`;
+  // 有选中项就显示按钮（权限由后端 API 控制，返回 403 时前端再提示）
+  document.getElementById('moveBtn').style.display = n ? '' : 'none';
+  document.getElementById('copyBtn').style.display = n ? '' : 'none';
+  document.getElementById('delBatchBtn').style.display = n ? '' : 'none';
+}
+async function batchDelete() {
+  if (!selectedUuids.size) return;
+  if (!confirm(`确定删除选中的 ${selectedUuids.size} 项？不可恢复。`)) return;
+  const uuids = Array.from(selectedUuids);
+  const j = await apiFetch('POST', '/api/v2/files/batch/delete', JSON.stringify({uuids}));
+  if (!j) { showToast('❌ 请求失败（密钥可能无效）', true); return; }
+  if (j?.success) { showToast(`🗑 已删除 ${j.data?.deleted?.length || 0} 项`); selectedUuids.clear(); updateSelUI(); refreshCurrent(); refreshTree(); }
+  else showToast(`❌ 删除失败: ${j.error}`, true);
+}
+let moveCopyAction = 'move';
+function showMoveCopyModal(action) {
+  if (!selectedUuids.size) return;
+  moveCopyAction = action;
+  // 从 treeData 构建目录树 HTML
+  function renderDirTree(parentUuid, depth) {
+    let html = '';
+    const dirs = Object.values(treeData).filter(i => i.is_dir && i.parent_uuid === parentUuid);
+    dirs.sort((a,b) => a.name.localeCompare(b.name));
+    for (const d of dirs) {
+      const children = Object.values(treeData).filter(i => i.is_dir && i.parent_uuid === d.uuid);
+      const hasChildren = children.length > 0;
+      const toggle = hasChildren ? `<span onclick="event.stopPropagation();toggleDirTree(this)" style="cursor:pointer;width:16px;display:inline-block;text-align:center;flex-shrink:0">▶</span>` : '<span style="width:16px;display:inline-block;flex-shrink:0"></span>';
+      html += `<div class="tree-item" onclick="pickDir('${d.uuid}')" style="padding-left:${12 + depth * 20}px;display:flex;align-items:center;gap:4px">
+        ${toggle}<span>📁</span><span>${esc(d.name)}</span></div>`;
+      // 默认展开第一级，更深层折叠
+      const display = depth === 0 ? '' : 'none';
+      html += `<div class="dir-children" style="display:${display}">${renderDirTree(d.uuid, depth + 1)}</div>`;
+    }
+    return html;
+  }
+  const rootHtml = '<div class="tree-item" onclick="pickDir(null)" style="font-weight:600;padding:6px 8px;border-radius:4px;cursor:pointer">📂 / (根目录)</div>';
+  const treeHtml = rootHtml + '<div class="dir-children">' + renderDirTree(null, 0) + '</div>';
+  document.getElementById('dirTreeList').innerHTML = treeHtml;
+  document.getElementById('dirPickerModal').classList.add('active');
+}
+function toggleDirTree(span) {
+  const children = span.parentElement.nextElementSibling;
+  if (!children) return;
+  const isCollapsed = children.style.display === 'none';
+  children.style.display = isCollapsed ? '' : 'none';
+  span.textContent = isCollapsed ? '▼' : '▶';
+}
+async function pickDir(uuid) {
+  closeModal('dirPickerModal');
+  const actName = moveCopyAction === 'move' ? '移动' : '复制';
+  const targetUuid = uuid || '';
+  const uuids = Array.from(selectedUuids);
+  const endpoint = moveCopyAction === 'move' ? '/api/v2/files/batch/move' : '/api/v2/files/batch/copy';
+  try {
+    const j = await apiFetch('POST', endpoint, JSON.stringify({uuids, target_parent: targetUuid}));
+    if (!j) { showToast(`❌ ${actName}失败（请求未响应）`, true); return; }
+    if (j?.success) {
+      showToast(`✅ ${actName}完成: ${(j.data?.[moveCopyAction === 'move' ? 'moved' : 'copied'] || []).length} 项`);
+      selectedUuids.clear(); updateSelUI();
+      refreshCurrent(); refreshTree();
+    } else {
+      const msg = j.error || '';
+      if (msg.includes('权限') || msg.includes('Forbidden')) showToast(`❌ 权限不足: 当前密钥不允许 ${actName}`, true);
+      else showToast(`❌ ${actName}失败: ${msg}`, true);
+    }
+  } catch(e) {
+    showToast(`❌ ${actName}请求异常: ${e.message}`, true);
+  }
+}
+function toggleAll(checked) {
+  currentItems.forEach(i => {
+    if (checked) selectedUuids.add(i.uuid); else selectedUuids.delete(i.uuid);
+  });
+  updateSelUI();
+  refreshCurrent();
+}
+function showToast(msg, isError) {
+  const t = document.getElementById('toast');
+  t.textContent = msg; t.style.borderColor = isError ? 'var(--red)' : 'var(--green)';
+  t.style.display = 'block'; setTimeout(() => { t.style.display = 'none'; }, 3000);
+}
+</script>
+</body>
+</html>
