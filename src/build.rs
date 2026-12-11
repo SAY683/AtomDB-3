@@ -1,20 +1,20 @@
-use std::ops::Deref;
-use anyhow::anyhow;
-use bevy_reflect::Reflect;
-use fast_log::{Config};
-use ftlog::{LevelFilter};
-use Error::ThreadEvents;
-use Install::io::DiskWrite;
-use Install::LOCAL_BIN_LOGS;
-use Install::setting::local_config::{SUPER_DLR_URL, SUPER_URL};
-use Install::web::{web};
-use Static::{Alexia, Events};
-use Static::alex::Overmaster;
-use Static::base::FutureEx;
-use View::{Colour, Information, ViewDrive};
 use crate::build::log::{log_info, log_info_stop, ORD1, ORD2, ORD3, ORD4, OUT_LOG, OUT_LOG_1};
 use crate::test::test_get_db;
+use anyhow::anyhow;
+use bevy_reflect::Reflect;
+use fast_log::Config;
+use ftlog::LevelFilter;
+use std::ops::Deref;
+use Error::ThreadEvents;
+use Install::io::DiskWrite;
 use Install::rei::build_redis;
+use Install::setting::local_config::{SUPER_DLR_URL, SUPER_URL};
+use Install::web::web;
+use Install::LOCAL_BIN_LOGS;
+use Static::alex::Overmaster;
+use Static::base::FutureEx;
+use Static::{Alexia, Events};
+use View::{Colour, Information, ViewDrive};
 
 #[derive(Copy, Clone, Reflect, Debug)]
 pub struct Burden;
@@ -23,27 +23,43 @@ impl Alexia<Burden> for Burden {
     fn event() -> Vec<FutureEx<'static, Overmaster, Events<Burden>>> {
         vec![
             //初始化
-            FutureEx::AsyncFnTraitSimple(Box::new(|e| Box::pin(async move {
-                init(e).await?;
-                Ok(Burden)
-            }))),
+            FutureEx::AsyncFnTraitSimple(Box::new(|e| {
+                Box::pin(async move {
+                    init(e).await?;
+                    Ok(Burden)
+                })
+            })),
             //网页统计
-            FutureEx::AsyncFnTraitSimple(Box::new(|e| Box::pin(async {
-                view(e).await?;
-                Ok(Burden)
-            }))),
+            FutureEx::AsyncFnTraitSimple(Box::new(|e| {
+                Box::pin(async {
+                    view(e).await?;
+                    Ok(Burden)
+                })
+            })),
             //后端负载
-            FutureEx::AsyncFnTraitSimple(Box::new(|e| Box::pin(async {
-                cache(e).await?;
-                Ok(Burden)
-            })))]
+            FutureEx::AsyncFnTraitSimple(Box::new(|e| {
+                Box::pin(async {
+                    cache(e).await?;
+                    Ok(Burden)
+                })
+            })),
+        ]
     }
 }
 
 ///# 网页
 pub async fn view(mut e: Overmaster) -> Events<()> {
     if let Overmaster::Subject(ref mut e) = e {
-        e.1.wait(&mut e.0.lock());
+        {
+            let subject = e.clone();
+            loop {
+                let mut ready = subject.0.lock();
+                if *ready {
+                    break;
+                }
+                e.1.wait(&mut ready);
+            }
+        }
         web().await?.await?;
     }
     Ok(())
@@ -52,8 +68,15 @@ pub async fn view(mut e: Overmaster) -> Events<()> {
 ///# redis 下载服务
 pub async fn cache(mut e: Overmaster) -> Events<()> {
     if let Overmaster::Subject(ref mut e) = e {
-        e.1.wait(&mut e.0.lock());
-        build_redis().await?;
+        {
+            let mut ready = e.0.lock();
+            while !*ready {
+                e.1.wait(&mut ready);
+            }
+        }
+        if let Err(error) = build_redis().await {
+            eprintln!("[AtomDB] Redis 同步失败 (可忽略): {:?}", error);
+        }
     }
     Ok(())
 }
@@ -62,14 +85,24 @@ pub async fn cache(mut e: Overmaster) -> Events<()> {
 pub async fn init(mut e: Overmaster) -> Events<()> {
     //日志设置
     if let true = SUPER_DLR_URL.deref().load().view {
-        let log_path = LOCAL_BIN_LOGS.as_path().to_str().map(|s| s.to_string()).unwrap_or_else(|| "atomic.log".to_string());
-        fast_log::init(Config::new().level(LevelFilter::Debug).file(&log_path).console())?;
+        let log_path = LOCAL_BIN_LOGS
+            .as_path()
+            .to_str()
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| "atomic.log".to_string());
+        fast_log::init(
+            Config::new()
+                .level(LevelFilter::Debug)
+                .file(&log_path)
+                .console(),
+        )?;
     }
     if db_build().await? {
         log_info();
         //控制通知
         if let Overmaster::Subject(ref mut e) = e {
-            *e.deref().0.lock() = true;
+            let mut ready = e.deref().0.lock();
+            *ready = true;
             e.1.notify_all();
         }
 
@@ -96,7 +129,11 @@ pub async fn init(mut e: Overmaster) -> Events<()> {
                     println!("[AtomDB] 写入完成");
                 }
                 ORD3 => {
-                    let xx = format!("http:{}{}", SUPER_DLR_URL.load().port, SUPER_DLR_URL.load().path);
+                    let xx = format!(
+                        "http:{}{}",
+                        SUPER_DLR_URL.load().port,
+                        SUPER_DLR_URL.load().path
+                    );
                     println!("[AtomDB] 管理面板: {}", xx);
                     if SUPER_DLR_URL.load().auto {
                         opener::open(xx).unwrap_or_else(|e| {
@@ -131,25 +168,35 @@ pub async fn init(mut e: Overmaster) -> Events<()> {
 async fn db_build() -> Events<bool> {
     let xe = test_get_db().await?;
     return match xe.is_empty() {
-        true => { Ok(true) }
-        false => {
-            match Colour::view_container("Postgres数据表损坏是否新建？") {
-                Ok(e) => {
-                    match e {
-                        true => {
-                            let mut xr = vec![];
-                            for e in xe {
-                                xr.push(vec![format!("{}", SUPER_URL.deref().load().postgres.connect_rab_execute(e).await?)]);
-                            }
-                            println!("{}", Colour::Monitoring.table(Information { list: vec![OUT_LOG.to_string()], data: xr }));
-                            Ok(true)
-                        }
-                        false => { Err(ThreadEvents::UnknownError(anyhow!("安全退出"))) }
+        true => Ok(true),
+        false => match Colour::view_container("Postgres数据表损坏是否新建？") {
+            Ok(e) => match e {
+                true => {
+                    let mut xr = vec![];
+                    for e in xe {
+                        xr.push(vec![format!(
+                            "{}",
+                            SUPER_URL
+                                .deref()
+                                .load()
+                                .postgres
+                                .connect_rab_execute(e)
+                                .await?
+                        )]);
                     }
+                    println!(
+                        "{}",
+                        Colour::Monitoring.table(Information {
+                            list: vec![OUT_LOG.to_string()],
+                            data: xr
+                        })
+                    );
+                    Ok(true)
                 }
-                Err(e) => { Err(ThreadEvents::IoError(e)) }
-            }
-        }
+                false => Err(ThreadEvents::UnknownError(anyhow!("安全退出"))),
+            },
+            Err(e) => Err(ThreadEvents::IoError(e)),
+        },
     };
 }
 
@@ -167,11 +214,29 @@ pub mod log {
 
     ///# 开始显示
     pub fn log_info() {
-        println!("{}", Colour::Output.table(Information { list: vec!["AtomicDB".to_string()], data: vec![vec![format!("基本端口{}", SUPER_DLR_URL.deref().load().port.to_string())]] }))
+        println!(
+            "{}",
+            Colour::Output.table(Information {
+                list: vec!["AtomicDB".to_string()],
+                data: vec![vec![format!(
+                    "基本端口{}",
+                    SUPER_DLR_URL.deref().load().port.to_string()
+                )]]
+            })
+        )
     }
 
     ///# 结束显示
     pub fn log_info_stop() {
-        println!("{}", Colour::Monitoring.table(Information { list: vec!["AtomicDB".to_string(), "说明".to_string()], data: vec![vec![format!("事务结束"), format!("请输入 [Ctrl-C] 结束网页进程")]] }))
+        println!(
+            "{}",
+            Colour::Monitoring.table(Information {
+                list: vec!["AtomicDB".to_string(), "说明".to_string()],
+                data: vec![vec![
+                    format!("事务结束"),
+                    format!("请输入 [Ctrl-C] 结束网页进程")
+                ]]
+            })
+        )
     }
 }

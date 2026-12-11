@@ -2,5 +2,11 @@
 port = "127.0.0.1:8964"
 #显示
 view = true
-#通用apl设置（规定在bin目录下）
+# 通用 apl 设置（规定在 bin 目录下）
 apl = "Atom.xml"
+# 网页路径
+path = "/atomic"
+# 是否自动打开浏览器
+auto = true
+# Redis 缓存时间（秒），0 表示长期保存
+time = 60

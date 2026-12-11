@@ -1,7 +1,7 @@
+use crate::static_array::Archive;
 use ssh::{create_session, SessionBroker};
 use std::net::SocketAddr;
 use std::path::Path;
-use crate::static_array::Archive;
 
 ///# shh
 pub struct SSH {
@@ -19,10 +19,10 @@ pub enum SSHState {
 impl SSHClient for SSH {
     fn init() -> SSH {
         SSH {
-            hostname: "192.168.100.10:22".parse().unwrap(),
+            hostname: "127.0.0.1:22".parse().unwrap(),
             state: SSHState::LogIn {
-                name: "root".to_string(),
-                password: "000000".to_string(),
+                name: String::new(),
+                password: String::new(),
             },
         }
     }
@@ -65,7 +65,9 @@ pub trait SSHClient {
     fn run_ssh<const ER: usize>(shell: Archive<&str, ER>) {
         let mut er = Self::ssh();
         let mut et = er.open_exec().unwrap();
-        shell.into_iter().for_each(|x| { et.send_command(x).unwrap(); });
+        shell.into_iter().for_each(|x| {
+            et.send_command(x).unwrap();
+        });
         er.close();
     }
 }

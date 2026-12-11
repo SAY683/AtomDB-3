@@ -33,11 +33,14 @@
   .tree-item {
     padding: 6px 8px; border-radius: 4px; cursor: pointer; font-size: 13px;
     display: flex; align-items: center; gap: 6px; transition: background 0.15s;
+    width: 100%; border: 0; background: transparent; color: inherit; text-align: left;
   }
   .tree-item:hover { background: rgba(88,166,255,0.08); }
   .tree-item.active { background: rgba(88,166,255,0.15); color: var(--accent); }
   .tree-item .icon { width: 18px; text-align: center; flex-shrink: 0; }
-  .tree-children { margin-left: 20px; }
+  .tree-item-toggle {
+    width: 16px; flex-shrink: 0; border: 0; background: transparent; color: inherit; cursor: pointer;
+  }
   .content {
     flex: 1; background: var(--card); border: 1px solid var(--border);
     border-radius: 8px; padding: 16px; min-width: 0;
@@ -80,6 +83,7 @@
     padding: 20px; text-align: center; margin-bottom: 12px; cursor: pointer;
     display: none; transition: all 0.2s; font-size: 13px; color: var(--muted);
   }
+  .upload-zone.enabled { display: block; }
   .upload-zone.dragover { border-color: var(--accent); background: rgba(88,166,255,0.04); }
   .progress-bar { height: 3px; background: var(--border); border-radius: 2px; margin-top: 6px; overflow: hidden; display: none; }
   .progress-bar .fill { height: 100%; background: var(--accent); width: 0%; transition: width 0.3s; }
@@ -99,6 +103,7 @@
   .modal .btn-row button { padding: 8px 16px; border-radius: 6px; border: 1px solid var(--border); background: var(--card); color: var(--text); cursor: pointer; }
   .modal .btn-row button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
   .modal .btn-row button.danger { background: var(--red); color: #fff; border-color: var(--red); }
+  .modal button:disabled { opacity: 0.45; cursor: not-allowed; }
 
   .toast {
     position: fixed; bottom: 24px; right: 24px; z-index: 2000;
@@ -116,15 +121,16 @@
   <header>
     <h1><span>Atom</span>DB 文件系统</h1>
     <div class="api-info">
-      <span>🔓 本地管理面板</span>
+      <span>🔐 本地管理面板</span>
       <span id="permBadge" style="color:var(--green)">✏️ 读写</span>
     </div>
   </header>
 
   <div class="toolbar" style="margin-bottom:4px">
-    <span style="font-size:12px;color:var(--muted)">🔑 API 密钥:</span>
-    <input class="apikey-input" id="apiKeyInput" placeholder="加载中…" readonly>
-    <button style="font-size:11px;padding:4px 10px" onclick="copyApiKey()">复制</button>
+    <label for="adminPassword" style="font-size:12px;color:var(--muted)">管理员口令:</label>
+    <input class="apikey-input" id="adminPassword" type="password" autocomplete="current-password" placeholder="输入 ATOMDB_ADMIN_PASSWORD">
+    <button id="loginBtn" style="font-size:11px;padding:4px 10px">登录</button>
+    <button id="logoutBtn" style="font-size:11px;padding:4px 10px;display:none">退出</button>
   </div>
 
   <div class="main-layout">
@@ -136,12 +142,12 @@
     <div class="content">
       <div class="toolbar">
         <button onclick="refreshCurrent()">⟳ 刷新</button>
-        <button class="primary file-btn" id="uploadBtn" onclick="document.getElementById('fileInput').click()">＋ 上传文件</button>
-        <button onclick="document.getElementById('dirInput').click()">📁 上传目录</button>
-        <button onclick="showNewDirModal()">📁 新建目录</button>
-        <button onclick="showMoveCopyModal('move')" id="moveBtn" style="display:none">↗ 移动</button>
-        <button onclick="showMoveCopyModal('copy')" id="copyBtn" style="display:none">📋 复制</button>
-        <button onclick="batchDelete()" id="delBatchBtn" style="display:none">🗑 删除</button>
+        <button class="primary file-btn write-control" id="uploadBtn" onclick="document.getElementById('fileInput').click()">＋ 上传文件</button>
+        <button class="write-control" onclick="document.getElementById('dirInput').click()">📁 上传目录</button>
+        <button class="write-control" onclick="showNewDirModal()">📁 新建目录</button>
+        <button class="write-control" onclick="showMoveCopyModal('move')" id="moveBtn" style="display:none">↗ 移动</button>
+        <button class="write-control" onclick="showMoveCopyModal('copy')" id="copyBtn" style="display:none">📋 复制</button>
+        <button class="write-control" onclick="batchDelete()" id="delBatchBtn" style="display:none">🗑 删除</button>
         <span id="selInfo" style="font-size:12px;color:var(--muted);display:none"></span>
         <input type="file" id="fileInput" multiple onchange="uploadFiles(this.files)">
         <input type="file" id="dirInput" webkitdirectory multiple onchange="uploadDirPicked(this.files)">
@@ -196,47 +202,91 @@
 let API_KEY = '';
 let currentUuid = null;
 let treeData = {};
-let currentItems = []; // 当前目录的文件列表
+let currentItems = [];
 let selectedUuids = new Set();
+let toastTimer = null;
 
-// 启动时自动获取 API 密钥（从服务器 internal 端点）
 async function init() {
-  try {
-    const r = await fetch('/api/v2/auth/token');
-    const j = await r.json();
-    if (j?.success && j.data && j.data.token_write) {
-      API_KEY = j.data.token_write;
-      document.getElementById('apiKeyInput').value = API_KEY;
-      document.getElementById('apiKeyInput').title = 'X-API-Key: ' + API_KEY;
-      const perm = j.data.current_permission || 'read';
-      document.getElementById('permBadge').textContent = perm === 'write' ? '✏️ 读写 (有权限)' : '🔍 仅读';
-      if (perm !== 'write') document.getElementById('uploadBtn').style.display = 'none';
-    } else {
-      // 降级: 尝试用空密码（开发模式）
-      API_KEY = 'admin:write';
-      document.getElementById('apiKeyInput').value = API_KEY;
-    }
-  } catch(e) {
-    API_KEY = 'admin:write';
-    document.getElementById('apiKeyInput').value = API_KEY;
-  }
-  refreshTree();
-  navigateTo(null);
+  document.getElementById('loginBtn').addEventListener('click', login);
+  document.getElementById('adminPassword').addEventListener('keydown', event => {
+    if (event.key === 'Enter') login();
+  });
+  document.getElementById('logoutBtn').addEventListener('click', logout);
+  setAuthenticated(false);
 }
 init();
 
-function copyApiKey() {
-  navigator.clipboard.writeText(API_KEY).then(() => showToast('✅ API 密钥已复制')).catch(() => {});
+async function login() {
+  const password = document.getElementById('adminPassword').value;
+  if (!password) return;
+  try {
+    const response = await fetch('/api/v2/auth/login', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({password})
+    });
+    const result = await response.json();
+    if (!response.ok || !result?.success || !result?.data?.token_write) {
+      showToast(result?.error || '登录失败', true);
+      return;
+    }
+    API_KEY = result.data.token_write;
+    document.getElementById('adminPassword').value = '';
+    setAuthenticated(true);
+    await Promise.all([refreshTree(), navigateTo(null)]);
+  } catch(error) {
+    API_KEY = '';
+    setAuthenticated(false);
+    showToast(`登录失败: ${error.message}`, true);
+  }
+}
+
+async function logout() {
+  try {
+    if (API_KEY) {
+      const result = await apiFetch('POST', '/api/v2/auth/logout');
+      if (!result?.success && result?.error !== '访问令牌无效或已过期') showToast('退出未能撤销服务器令牌，令牌将在 8 小时后过期', true);
+    }
+  } catch(error) {
+    showToast(`退出请求失败，令牌将在 8 小时后过期: ${error.message}`, true);
+  } finally {
+    API_KEY = '';
+    treeData = {};
+    currentItems = [];
+    selectedUuids.clear();
+    document.getElementById('treeRoot').replaceChildren();
+    document.getElementById('fileList').replaceChildren();
+    setAuthenticated(false);
+  }
+}
+
+function setAuthenticated(authenticated) {
+  document.getElementById('adminPassword').disabled = authenticated;
+  document.getElementById('loginBtn').style.display = authenticated ? 'none' : '';
+  document.getElementById('logoutBtn').style.display = authenticated ? '' : 'none';
+  document.getElementById('uploadZone').classList.toggle('enabled', authenticated);
+  document.getElementById('permBadge').textContent = authenticated ? '✏️ 管理员' : '🔒 未登录';
+  document.querySelectorAll('.write-control').forEach(button => {
+    button.disabled = !authenticated;
+  });
+  document.getElementById('fileList').replaceChildren();
+  if (!authenticated) {
+    const loginPrompt = document.createElement('div');
+    loginPrompt.className = 'empty-state';
+    loginPrompt.textContent = '请输入管理员口令后管理文件';
+    document.getElementById('fileList').append(loginPrompt);
+  }
 }
 
 async function apiFetch(method, path, body) {
-  const headers = {'X-API-Key': API_KEY};
-  if (body && !(body instanceof FormData)) headers['Content-Type'] = 'application/json';
-  const r = await fetch(path, { method, headers, body });
-  const text = await r.text();
-  try { return JSON.parse(text); } catch(e) { console.error('API响应非JSON:', text); return null; }
+  const headers = {};
+  if (API_KEY) headers['X-API-Key'] = API_KEY;
+  if (body && typeof body === 'string') headers['Content-Type'] = 'application/json';
+  const response = await fetch(path, { method, headers, body });
+  const text = await response.text();
+  try { return JSON.parse(text); } catch(error) { console.error('API响应非JSON:', text); return null; }
 }
-function apiSuccess(j) { return j && j?.success; }
+function apiSuccess(result) { return result && result?.success; }
 
 async function refreshTree() {
   async function fetchChildren(parentUuid) {
@@ -262,23 +312,55 @@ async function refreshTree() {
 
 function renderTree() {
   const root = document.getElementById('treeRoot');
-  const items = Object.values(treeData).filter(i => !i.parent_uuid);
-  if (!items.length) { root.innerHTML = '<div class="tree-item" style="color:var(--muted);cursor:default">(空)</div>'; return; }
-  root.innerHTML = '<div class="tree-item" onclick="navigateTo(null)" style="font-weight:600">📂 / (根目录)</div>';
-  items.forEach(i => root.innerHTML += renderTreeItem(i, 0));
+  const directories = Object.values(treeData).filter(item => item.is_dir && !item.parent_uuid);
+  root.replaceChildren();
+  if (!directories.length) {
+    const empty = document.createElement('div');
+    empty.className = 'tree-item';
+    empty.textContent = '(空)';
+    root.append(empty);
+    return;
+  }
+  const rootItem = document.createElement('button');
+  rootItem.className = 'tree-item';
+  rootItem.style.fontWeight = '600';
+  rootItem.textContent = '📂 / (根目录)';
+  rootItem.addEventListener('click', () => navigateTo(null));
+  root.append(rootItem);
+  const childrenByParent = new Map();
+  for (const item of Object.values(treeData)) {
+    if (!item.is_dir) continue;
+    const parent = item.parent_uuid || null;
+    if (!childrenByParent.has(parent)) childrenByParent.set(parent, []);
+    childrenByParent.get(parent).push(item);
+  }
+  for (const items of childrenByParent.values()) items.sort((a, b) => a.name.localeCompare(b.name));
+  for (const item of directories) root.append(renderTreeItem(item, 0, childrenByParent));
 }
 
-function renderTreeItem(item, depth) {
-  const active = currentUuid === item.uuid ? ' active' : '';
-  const icon = item.is_dir ? '📁' : '📄';
-  const children = Object.values(treeData).filter(i => i.parent_uuid === item.uuid && i.is_dir);
-  let childHtml = children.map(c => renderTreeItem(c, depth + 1)).join('');
-  return `<div class="tree-item${active}" onclick="navigateTo('${item.uuid}')" style="padding-left:${8 + depth*16}px"><span class="icon">${icon}</span>${esc(item.name)}</div>${childHtml}`;
+function renderTreeItem(item, depth, childrenByParent) {
+  const wrapper = document.createElement('div');
+  const row = document.createElement('button');
+  row.className = `tree-item${currentUuid === item.uuid ? ' active' : ''}`;
+  row.style.paddingLeft = `${8 + depth * 16}px`;
+  row.type = 'button';
+  row.setAttribute('aria-current', currentUuid === item.uuid ? 'page' : 'false');
+  const icon = document.createElement('span');
+  icon.className = 'icon';
+  icon.textContent = '📁';
+  row.append(icon, document.createTextNode(item.name));
+  row.addEventListener('click', () => navigateTo(item.uuid));
+  wrapper.append(row);
+  for (const child of childrenByParent.get(item.uuid) || []) {
+    wrapper.append(renderTreeItem(child, depth + 1, childrenByParent));
+  }
+  return wrapper;
 }
 
 async function navigateTo(uuid) {
   currentUuid = uuid;
-  const r = await apiFetch('GET', '/api/v2/files' + (uuid ? '/' + uuid : ''));
+  const r = await apiFetch('GET', '/api/v2/files' + (uuid ? '/' + encodeURIComponent(uuid) : ''));
+  if (currentUuid !== uuid) return;
   renderFileList(r);
   renderTree();
 }
@@ -286,144 +368,222 @@ async function navigateTo(uuid) {
 function renderFileList(resp) {
   const el = document.getElementById('fileList');
   if (!resp || !resp.success) {
-    el.innerHTML = '<div class="empty-state"><div class="big-icon">⚠️</div><p>加载失败</p></div>';
+    const empty = document.createElement('div');
+    empty.className = 'empty-state';
+    empty.textContent = '⚠️ 加载失败';
+    el.replaceChildren(empty);
     return;
   }
   const data = resp.data;
-  let items = data.children || data;
-  if (!Array.isArray(items)) items = [data];
-  currentItems = items || [];
+  const items = data.children || data;
+  currentItems = (Array.isArray(items) ? [...items] : [data]).sort((a, b) => Number(b.is_dir) - Number(a.is_dir));
   if (!currentItems.length) {
-    el.innerHTML = '<div class="empty-state"><div class="big-icon">📂</div><p>此目录为空</p></div>';
+    const empty = document.createElement('div');
+    empty.className = 'empty-state';
+    empty.textContent = '📂 此目录为空';
+    el.replaceChildren(empty);
     return;
   }
-  el.innerHTML = '<div class="file-list">';
-  // 全选行
-  const allSelected = currentItems.every(i => selectedUuids.has(i.uuid));
-  el.innerHTML += `<div class="file-row" style="border-bottom:2px solid var(--border)">
-    <input type="checkbox" onchange="toggleAll(this.checked)" ${allSelected && currentItems.length > 0 ? 'checked' : ''}>
-    <span style="flex:1;font-size:12px;color:var(--muted)">全选 / 反选</span>
-    <span style="font-size:12px;color:var(--muted)">${selectedUuids.size} 项已选</span>
-  </div>`;
-  items.sort((a,b) => (b.is_dir ? 1 : 0) - (a.is_dir ? 1 : 0));
-  items.forEach(item => {
-    const icon = item.is_dir ? '📁' : (item.symlink ? '🔗' : '📄');
-    const size = item.file_size ? ((item.file_size / 1024).toFixed(1) + ' KB') : '';
-    const isSelected = selectedUuids.has(item.uuid);
-  el.innerHTML += `<div class="file-row">
-      <input type="checkbox" ${isSelected ? 'checked' : ''} onchange="toggleSel('${item.uuid}')" style="cursor:pointer">
-      <span>${icon}</span>
-      <span class="name" onclick="${item.is_dir ? `navigateTo('${item.uuid}')` : `downloadFile('${item.uuid}')`}">${esc(item.name)}</span>
-      <span class="meta">${size}</span>
-      <span class="actions">
-        ${!item.is_dir ? `<button onclick="downloadFile('${item.uuid}')" title="下载">⬇</button>` : ''}
-        <button onclick="showRenameModal('${item.uuid}', '${esc(item.name)}')" title="重命名">✏️</button>
-        <button class="danger" onclick="confirmDelete('${item.uuid}', '${esc(item.name)}')" title="删除">🗑</button>
-      </span>
-    </div>`;
-  });
-  el.innerHTML += '</div>';
+
+  const list = document.createElement('div');
+  list.className = 'file-list';
+  const selectRow = document.createElement('div');
+  selectRow.className = 'file-row';
+  selectRow.style.borderBottom = '2px solid var(--border)';
+  const selectAll = document.createElement('input');
+  selectAll.type = 'checkbox';
+  selectAll.checked = currentItems.every(item => selectedUuids.has(item.uuid));
+  selectAll.setAttribute('aria-label', '全选或取消全选');
+  selectAll.addEventListener('change', () => toggleAll(selectAll.checked));
+  const selectLabel = document.createElement('span');
+  selectLabel.style.flex = '1';
+  selectLabel.style.fontSize = '12px';
+  selectLabel.style.color = 'var(--muted)';
+  selectLabel.textContent = '全选 / 反选';
+  const selectedCount = document.createElement('span');
+  selectedCount.className = 'selected-count';
+  selectedCount.style.fontSize = '12px';
+  selectedCount.style.color = 'var(--muted)';
+  selectedCount.textContent = `${selectedUuids.size} 项已选`;
+  selectRow.append(selectAll, selectLabel, selectedCount);
+  list.append(selectRow);
+
+  for (const item of currentItems) {
+    const row = document.createElement('div');
+    row.className = 'file-row';
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.checked = selectedUuids.has(item.uuid);
+    checkbox.setAttribute('aria-label', `选择 ${item.name}`);
+    checkbox.addEventListener('change', () => toggleSel(item.uuid));
+    const icon = document.createElement('span');
+    icon.textContent = item.is_dir ? '📁' : (item.symlink ? '🔗' : '📄');
+    const name = document.createElement('button');
+    name.type = 'button';
+    name.className = 'name';
+    name.textContent = item.name;
+    name.addEventListener('click', () => item.is_dir ? navigateTo(item.uuid) : downloadFile(item.uuid));
+    const meta = document.createElement('span');
+    meta.className = 'meta';
+    meta.textContent = item.file_size ? `${(item.file_size / 1024).toFixed(1)} KB` : '';
+    const actions = document.createElement('span');
+    actions.className = 'actions';
+    if (!item.is_dir) {
+      const download = document.createElement('button');
+      download.type = 'button';
+      download.textContent = '⬇';
+      download.title = '下载';
+      download.setAttribute('aria-label', `下载 ${item.name}`);
+      download.addEventListener('click', () => downloadFile(item.uuid));
+      actions.append(download);
+    }
+    const rename = document.createElement('button');
+    rename.type = 'button';
+    rename.textContent = '✏️';
+    rename.title = '重命名';
+    rename.setAttribute('aria-label', `重命名 ${item.name}`);
+    rename.addEventListener('click', () => showRenameModal(item.uuid, item.name));
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'danger';
+    remove.textContent = '🗑';
+    remove.title = '删除';
+    remove.setAttribute('aria-label', `删除 ${item.name}`);
+    remove.addEventListener('click', () => confirmDelete(item.uuid, item.name));
+    actions.append(rename, remove);
+    row.append(checkbox, icon, name, meta, actions);
+    list.append(row);
+  }
+  el.replaceChildren(list);
+  updateSelUI();
 }
 
 async function downloadFile(uuid) {
   try {
-    const r = await fetch(`/api/v2/files/${uuid}/download`, { headers: {'X-API-Key': API_KEY} });
-    if (!r.ok) { showToast('下载失败: ' + r.status, true); return; }
-    const disp = r.headers.get('Content-Disposition') || '';
-    // 优先匹配 filename*=UTF-8''，降级到 filename=
-    const match = disp.match(/filename\*=(?:UTF-8'')?([^;]+)/) || disp.match(/filename=(?:UTF-8'')?["']?([^"';]+)["']?/);
+    const response = await fetch(`/api/v2/files/${encodeURIComponent(uuid)}/download`, {
+      headers: {'X-API-Key': API_KEY}
+    });
+    if (!response.ok) { showToast(`下载失败: ${response.status}`, true); return; }
+    const disposition = response.headers.get('Content-Disposition') || '';
+    const match = disposition.match(/filename\*=(?:UTF-8'')?([^;]+)/) || disposition.match(/filename=(?:UTF-8'')?["']?([^"';]+)["']?/);
     const filename = match ? decodeURIComponent(match[1].trim()) : 'download';
-    const blob = await r.blob();
-    const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
-    a.download = filename; a.click(); URL.revokeObjectURL(a.href);
-  } catch(e) { showToast('下载失败: ' + e.message, true); }
+    const objectUrl = URL.createObjectURL(await response.blob());
+    const anchor = document.createElement('a');
+    anchor.href = objectUrl;
+    anchor.download = filename;
+    anchor.click();
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 0);
+  } catch(error) {
+    showToast(`下载失败: ${error.message}`, true);
+  }
 }
 
 // Upload
 document.getElementById('uploadZone').addEventListener('dragover', e => { e.preventDefault(); e.currentTarget.classList.add('dragover'); });
 document.getElementById('uploadZone').addEventListener('dragleave', e => { e.currentTarget.classList.remove('dragover'); });
-document.getElementById('uploadZone').addEventListener('drop', e => {
-  e.preventDefault(); e.currentTarget.classList.remove('dragover');
-  // 同步提取所有条目（webkitGetAsEntry 仅在事件循环内有效）
-  const syncEntries = [];
-  const items = e.dataTransfer.items;
+document.getElementById('uploadZone').addEventListener('drop', async event => {
+  event.preventDefault();
+  event.currentTarget.classList.remove('dragover');
+  const entries = [];
+  const items = event.dataTransfer.items;
   if (items && items.length) {
-    for (let i = 0; i < items.length; i++) {
-      const entry = items[i].webkitGetAsEntry ? items[i].webkitGetAsEntry() : null;
-      if (entry) syncEntries.push(entry);
-      else if (items[i].kind === 'file') uploadFileItem(items[i].getAsFile(), currentUuid);
+    for (let index = 0; index < items.length; index++) {
+      const entry = items[index].webkitGetAsEntry ? items[index].webkitGetAsEntry() : null;
+      if (entry) entries.push(entry);
+      else if (items[index].kind === 'file') {
+        const file = items[index].getAsFile();
+        if (file) entries.push({isFile: true, file});
+      }
     }
   } else {
-    for (const f of e.dataTransfer.files) uploadFileItem(f, currentUuid);
+    for (const file of event.dataTransfer.files) entries.push({isFile: true, file});
   }
-  // 异步处理（此时 entry 已同步提取到 syncEntries，安全）
-  for (const entry of syncEntries) scanEntry(entry, currentUuid);
+  for (const entry of entries) {
+    try { await scanEntry(entry, currentUuid); }
+    catch (error) { showToast(`❌ 上传失败: ${error.message}`, true); }
+  }
+  await Promise.all([refreshCurrent(), refreshTree()]);
 });
 
-// 递归扫描目录（同步读取所有条目后再 await，避免 GC 导致 entry 失效）
+async function readDirectoryEntries(reader) {
+  const entries = [];
+  while (true) {
+    const batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+    if (!batch.length) return entries;
+    entries.push(...batch);
+  }
+}
+
 async function scanEntry(entry, parentUuid) {
   if (entry.isFile) {
-    entry.file(f => uploadFileItem(f, parentUuid));
-  } else if (entry.isDirectory) {
-    // 先同步提取名称+读取所有子条目
-    const dirName = entry.name;
-    const reader = entry.createReader();
-    const allEntries = await new Promise(resolve => {
-      const batch = [];
-      function readBatch() { reader.readEntries(rs => { if (rs.length) { batch.push(...rs); readBatch(); } else resolve(batch); }); }
-      readBatch();
-    });
-    // 创建远程目录（此时可安全 await，数据已同步）
-    let url = `/api/v2/files/upload?name=${encodeURIComponent(dirName + '/')}`;
-    if (parentUuid) url += `&parent=${encodeURIComponent(parentUuid)}`;
-    const j = await apiFetch('POST', url, '');
-    const dirUuid = (j?.success && j?.data?.uuid) ? j.data.uuid : parentUuid;
-    // 递归处理子条目
-    for (const child of allEntries) scanEntry(child, dirUuid);
+    const file = typeof entry.file === 'function'
+      ? await new Promise((resolve, reject) => entry.file(resolve, reject))
+      : entry.file;
+    await uploadFileItem(file, parentUuid);
+    return;
   }
+  if (!entry.isDirectory) return;
+  const reader = entry.createReader();
+  const children = await readDirectoryEntries(reader);
+  const url = new URL('/api/v2/files/upload', location.origin);
+  url.searchParams.set('name', entry.name + '/');
+  if (parentUuid) url.searchParams.set('parent', parentUuid);
+  const result = await apiFetch('POST', url.pathname + url.search, '');
+  if (!result?.success || !result?.data?.uuid) throw new Error(result?.error || '无法创建目录');
+  for (const child of children) await scanEntry(child, result.data.uuid);
 }
 
 async function uploadFileItem(file, parentUuid) {
   if (!file) return;
   showToast(`上传: ${file.name}`);
+  const url = new URL('/api/v2/files/upload', location.origin);
+  url.searchParams.set('name', file.name);
+  if (parentUuid) url.searchParams.set('parent', parentUuid);
   try {
-    let url = `/api/v2/files/upload?name=${encodeURIComponent(file.name)}`;
-    if (parentUuid) url += `&parent=${encodeURIComponent(parentUuid)}`;
-    const j = await apiFetch('POST', url, file);
-    if (j?.success) showToast(`✅ ${file.name}`);
-    else showToast(`❌ ${file.name}: ${j.error}`, true);
-  } catch(e) { showToast(`❌ ${file.name}: ${e.message}`, true); }
+    const result = await apiFetch('POST', url.pathname + url.search, file);
+    if (result?.success) showToast(`✅ ${file.name}`);
+    else showToast(`❌ ${file.name}: ${result?.error || '上传失败'}`, true);
+  } catch(error) {
+    showToast(`❌ ${file.name}: ${error.message}`, true);
+  }
 }
 
-// 目录选择器上传（webkitRelativePath 保留目录结构）
 async function uploadDirPicked(files) {
   if (!files || !files.length) return;
-  const pathMap = {}; // cache: dirPath → serverUuid
-  for (const f of files) {
-    const parts = (f.webkitRelativePath || f.name).split('/');
-    const fileName = parts.pop();
-    let parentUuid = currentUuid;
-    // 逐层创建目录
-    let dirPath = '';
-    for (const dirName of parts) {
-      dirPath += '/' + dirName;
-      if (!pathMap[dirPath]) {
-        let url = `/api/v2/files/upload?name=${encodeURIComponent(dirName + '/')}`;
-        if (parentUuid) url += `&parent=${encodeURIComponent(parentUuid)}`;
-        const j = await apiFetch('POST', url, '');
-        pathMap[dirPath] = (j?.success && j?.data?.uuid) ? j.data.uuid : parentUuid;
+  const pathMap = {};
+  try {
+    for (const file of files) {
+      const parts = (file.webkitRelativePath || file.name).split('/');
+      parts.pop();
+      let parentUuid = currentUuid;
+      let dirPath = '';
+      for (const dirName of parts) {
+        dirPath += '/' + dirName;
+        if (!pathMap[dirPath]) {
+          const url = new URL('/api/v2/files/upload', location.origin);
+          url.searchParams.set('name', dirName + '/');
+          if (parentUuid) url.searchParams.set('parent', parentUuid);
+          const result = await apiFetch('POST', url.pathname + url.search, '');
+          if (!result?.success || !result?.data?.uuid) throw new Error(result?.error || '无法创建目录');
+          pathMap[dirPath] = result.data.uuid;
+        }
+        parentUuid = pathMap[dirPath];
       }
-      parentUuid = pathMap[dirPath];
+      await uploadFileItem(file, parentUuid);
     }
-    // 上传文件到最终目录
-    await uploadFileItem(f, parentUuid);
+  } finally {
+    document.getElementById('dirInput').value = '';
   }
-  refreshCurrent(); refreshTree();
+  await Promise.all([refreshCurrent(), refreshTree()]);
 }
 
 async function uploadFiles(files) {
-  for (let i = 0; i < files.length; i++) await uploadFileItem(files[i], currentUuid);
-  refreshCurrent(); refreshTree();
+  try {
+    for (const file of files) await uploadFileItem(file, currentUuid);
+  } finally {
+    document.getElementById('fileInput').value = '';
+  }
+  await Promise.all([refreshCurrent(), refreshTree()]);
 }
 
 // New directory
@@ -432,11 +592,18 @@ async function submitNewDir() {
   const name = (document.getElementById('newDirName').value || '').trim();
   if (!name) return;
   closeModal('newDirModal');
-  let url = `/api/v2/files/upload?name=${encodeURIComponent(name + '/')}`;
-  if (currentUuid) url += `&parent=${encodeURIComponent(currentUuid)}`;
-  const j = await apiFetch('POST', url, '');
-  if (j?.success) { showToast(`📁 已创建`); refreshCurrent(); refreshTree(); }
-  else showToast(`❌ ${j.error}`, true);
+  const url = new URL('/api/v2/files/upload', location.origin);
+  url.searchParams.set('name', name + '/');
+  if (currentUuid) url.searchParams.set('parent', currentUuid);
+  try {
+    const result = await apiFetch('POST', url.pathname + url.search, '');
+    if (result?.success) {
+      showToast('📁 已创建');
+      await Promise.all([refreshCurrent(), refreshTree()]);
+    } else showToast(`❌ ${result?.error || '创建目录失败'}`, true);
+  } catch(error) {
+    showToast(`❌ 创建目录失败: ${error.message}`, true);
+  }
 }
 
 // Rename
@@ -446,10 +613,17 @@ async function submitRename() {
   const newName = (document.getElementById('renameInput').value || '').trim();
   if (!newName || !renameTarget) return;
   closeModal('renameModal');
-  const j = await apiFetch('PUT', `/api/v2/files/${renameTarget}`, JSON.stringify({name: newName}));
-  if (j?.success) { showToast('✅ 已重命名'); refreshCurrent(); refreshTree(); }
-  else showToast(`❌ ${j.error}`, true);
-  renameTarget = null;
+  try {
+    const result = await apiFetch('PUT', `/api/v2/files/${encodeURIComponent(renameTarget)}`, JSON.stringify({name: newName}));
+    if (result?.success) {
+      showToast('✅ 已重命名');
+      await Promise.all([refreshCurrent(), refreshTree()]);
+    } else showToast(`❌ ${result?.error || '重命名失败'}`, true);
+  } catch(error) {
+    showToast(`❌ 重命名失败: ${error.message}`, true);
+  } finally {
+    renameTarget = null;
+  }
 }
 
 // Delete
@@ -457,9 +631,13 @@ function confirmDelete(uuid, name) {
   document.getElementById('confirmMsg').textContent = `删除 "${name}"？不可恢复。`;
   document.getElementById('confirmBtn').onclick = async () => {
     closeModal('confirmModal');
-    const j = await apiFetch('DELETE', `/api/v2/files/${uuid}`);
-    if (j?.success) { showToast(`🗑 已删除`); refreshCurrent(); refreshTree(); }
-    else showToast(`❌ ${j.error}`, true);
+    const result = await apiFetch('DELETE', `/api/v2/files/${encodeURIComponent(uuid)}`);
+    if (result?.success) {
+      selectedUuids.delete(uuid);
+      updateSelUI();
+      showToast('🗑 已删除');
+      await Promise.all([refreshCurrent(), refreshTree()]);
+    } else showToast(`❌ ${result?.error || '删除失败'}`, true);
   };
   document.getElementById('confirmModal').classList.add('active');
 }
@@ -476,6 +654,11 @@ function toggleSel(uuid) {
 }
 function updateSelUI() {
   const n = selectedUuids.size;
+  const rows = document.querySelectorAll('#fileList .file-row');
+  const selectAll = rows[0]?.querySelector('input[type="checkbox"]');
+  if (selectAll) selectAll.checked = currentItems.length > 0 && currentItems.every(item => selectedUuids.has(item.uuid));
+  const selectedCount = document.querySelector('#fileList .selected-count');
+  if (selectedCount) selectedCount.textContent = `${selectedUuids.size} 项已选`;
   document.getElementById('selInfo').style.display = n ? '' : 'none';
   document.getElementById('selInfo').textContent = `已选 ${n} 项`;
   // 有选中项就显示按钮（权限由后端 API 控制，返回 403 时前端再提示）
@@ -487,43 +670,85 @@ async function batchDelete() {
   if (!selectedUuids.size) return;
   if (!confirm(`确定删除选中的 ${selectedUuids.size} 项？不可恢复。`)) return;
   const uuids = Array.from(selectedUuids);
-  const j = await apiFetch('POST', '/api/v2/files/batch/delete', JSON.stringify({uuids}));
-  if (!j) { showToast('❌ 请求失败（密钥可能无效）', true); return; }
-  if (j?.success) { showToast(`🗑 已删除 ${j.data?.deleted?.length || 0} 项`); selectedUuids.clear(); updateSelUI(); refreshCurrent(); refreshTree(); }
-  else showToast(`❌ 删除失败: ${j.error}`, true);
+  const result = await apiFetch('POST', '/api/v2/files/batch/delete', JSON.stringify({uuids}));
+  if (!result) { showToast('❌ 请求失败（请检查登录状态）', true); return; }
+  if (result?.success) {
+    showToast(`🗑 已删除 ${result.data?.deleted?.length || 0} 项`);
+    selectedUuids.clear();
+    updateSelUI();
+    await Promise.all([refreshCurrent(), refreshTree()]);
+  } else showToast(`❌ 删除失败: ${result.error || '请求失败'}`, true);
 }
 let moveCopyAction = 'move';
 function showMoveCopyModal(action) {
   if (!selectedUuids.size) return;
   moveCopyAction = action;
-  // 从 treeData 构建目录树 HTML
-  function renderDirTree(parentUuid, depth) {
-    let html = '';
-    const dirs = Object.values(treeData).filter(i => i.is_dir && i.parent_uuid === parentUuid);
-    dirs.sort((a,b) => a.name.localeCompare(b.name));
-    for (const d of dirs) {
-      const children = Object.values(treeData).filter(i => i.is_dir && i.parent_uuid === d.uuid);
-      const hasChildren = children.length > 0;
-      const toggle = hasChildren ? `<span onclick="event.stopPropagation();toggleDirTree(this)" style="cursor:pointer;width:16px;display:inline-block;text-align:center;flex-shrink:0">▶</span>` : '<span style="width:16px;display:inline-block;flex-shrink:0"></span>';
-      html += `<div class="tree-item" onclick="pickDir('${d.uuid}')" style="padding-left:${12 + depth * 20}px;display:flex;align-items:center;gap:4px">
-        ${toggle}<span>📁</span><span>${esc(d.name)}</span></div>`;
-      // 默认展开第一级，更深层折叠
-      const display = depth === 0 ? '' : 'none';
-      html += `<div class="dir-children" style="display:${display}">${renderDirTree(d.uuid, depth + 1)}</div>`;
-    }
-    return html;
+  const root = document.getElementById('dirTreeList');
+  root.replaceChildren();
+  const selectedDirectories = new Set(
+    Array.from(selectedUuids).filter(uuid => treeData[uuid]?.is_dir)
+  );
+  const childrenByParent = new Map();
+  for (const item of Object.values(treeData)) {
+    if (!item.is_dir) continue;
+    const parentUuid = item.parent_uuid || null;
+    if (!childrenByParent.has(parentUuid)) childrenByParent.set(parentUuid, []);
+    childrenByParent.get(parentUuid).push(item);
   }
-  const rootHtml = '<div class="tree-item" onclick="pickDir(null)" style="font-weight:600;padding:6px 8px;border-radius:4px;cursor:pointer">📂 / (根目录)</div>';
-  const treeHtml = rootHtml + '<div class="dir-children">' + renderDirTree(null, 0) + '</div>';
-  document.getElementById('dirTreeList').innerHTML = treeHtml;
+  for (const children of childrenByParent.values()) children.sort((a, b) => a.name.localeCompare(b.name));
+
+  const rootButton = document.createElement('button');
+  rootButton.type = 'button';
+  rootButton.className = 'tree-item';
+  rootButton.textContent = '📂 / (根目录)';
+  rootButton.style.fontWeight = '600';
+  rootButton.addEventListener('click', () => pickDir(null));
+  root.append(rootButton);
+  const subtreeHasSelected = new Map();
+  const hasSelectedDescendant = uuid => {
+    if (subtreeHasSelected.has(uuid)) return subtreeHasSelected.get(uuid);
+    const contains = (childrenByParent.get(uuid) || []).some(child =>
+      selectedDirectories.has(child.uuid) || hasSelectedDescendant(child.uuid)
+    );
+    subtreeHasSelected.set(uuid, contains);
+    return contains;
+  };
+  const renderDirectory = (directory, depth) => {
+    const containsSelected = selectedDirectories.has(directory.uuid) || hasSelectedDescendant(directory.uuid);
+    const wrapper = document.createElement('div');
+    const children = childrenByParent.get(directory.uuid) || [];
+    const row = document.createElement('div');
+    row.className = 'tree-item';
+    row.style.paddingLeft = `${12 + depth * 20}px`;
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'tree-item-toggle';
+    toggle.textContent = children.length ? '▶' : '';
+    toggle.setAttribute('aria-label', `${children.length ? '展开' : '无子目录'} ${directory.name}`);
+    const childContainer = document.createElement('div');
+    childContainer.className = 'dir-children';
+    if (depth > 0) childContainer.hidden = true;
+    toggle.addEventListener('click', event => {
+      event.stopPropagation();
+      childContainer.hidden = !childContainer.hidden;
+      toggle.textContent = childContainer.hidden ? '▶' : '▼';
+      toggle.setAttribute('aria-expanded', String(!childContainer.hidden));
+    });
+    const name = document.createElement('button');
+    name.type = 'button';
+    name.className = 'tree-item';
+    name.textContent = `📁 ${directory.name}`;
+    name.disabled = moveCopyAction === 'move' && containsSelected;
+    name.title = name.disabled ? '不能移动到所选目录或其子目录' : '';
+    name.addEventListener('click', () => pickDir(directory.uuid));
+    row.append(toggle, name);
+    wrapper.append(row);
+    for (const child of children) childContainer.append(renderDirectory(child, depth + 1));
+    wrapper.append(childContainer);
+    return wrapper;
+  };
+  for (const directory of childrenByParent.get(null) || []) root.append(renderDirectory(directory, 0));
   document.getElementById('dirPickerModal').classList.add('active');
-}
-function toggleDirTree(span) {
-  const children = span.parentElement.nextElementSibling;
-  if (!children) return;
-  const isCollapsed = children.style.display === 'none';
-  children.style.display = isCollapsed ? '' : 'none';
-  span.textContent = isCollapsed ? '▼' : '▶';
 }
 async function pickDir(uuid) {
   closeModal('dirPickerModal');
@@ -532,19 +757,20 @@ async function pickDir(uuid) {
   const uuids = Array.from(selectedUuids);
   const endpoint = moveCopyAction === 'move' ? '/api/v2/files/batch/move' : '/api/v2/files/batch/copy';
   try {
-    const j = await apiFetch('POST', endpoint, JSON.stringify({uuids, target_parent: targetUuid}));
-    if (!j) { showToast(`❌ ${actName}失败（请求未响应）`, true); return; }
-    if (j?.success) {
-      showToast(`✅ ${actName}完成: ${(j.data?.[moveCopyAction === 'move' ? 'moved' : 'copied'] || []).length} 项`);
-      selectedUuids.clear(); updateSelUI();
-      refreshCurrent(); refreshTree();
+    const result = await apiFetch('POST', endpoint, JSON.stringify({uuids, target_parent: targetUuid}));
+    if (!result) { showToast(`❌ ${actName}失败（请求未响应）`, true); return; }
+    if (result?.success) {
+      showToast(`✅ ${actName}完成: ${(result.data?.[moveCopyAction === 'move' ? 'moved' : 'copied'] || []).length} 项`);
+      selectedUuids.clear();
+      updateSelUI();
+      await Promise.all([refreshCurrent(), refreshTree()]);
     } else {
-      const msg = j.error || '';
-      if (msg.includes('权限') || msg.includes('Forbidden')) showToast(`❌ 权限不足: 当前密钥不允许 ${actName}`, true);
-      else showToast(`❌ ${actName}失败: ${msg}`, true);
+      const message = result.error || '';
+      if (message.includes('权限') || message.includes('Forbidden')) showToast(`❌ 权限不足: 当前密钥不允许 ${actName}`, true);
+      else showToast(`❌ ${actName}失败: ${message}`, true);
     }
-  } catch(e) {
-    showToast(`❌ ${actName}请求异常: ${e.message}`, true);
+  } catch(error) {
+    showToast(`❌ ${actName}请求异常: ${error.message}`, true);
   }
 }
 function toggleAll(checked) {
@@ -557,7 +783,9 @@ function toggleAll(checked) {
 function showToast(msg, isError) {
   const t = document.getElementById('toast');
   t.textContent = msg; t.style.borderColor = isError ? 'var(--red)' : 'var(--green)';
-  t.style.display = 'block'; setTimeout(() => { t.style.display = 'none'; }, 3000);
+  t.style.display = 'block';
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.style.display = 'none'; }, 3000);
 }
 </script>
 </body>
